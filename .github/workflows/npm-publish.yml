@@ -35,12 +35,6 @@ jobs:
         uses: actions/checkout@v6
         with:
           path: dsh-network-settings
-      - name: Checkout loader 2.0 workspace
-        uses: actions/checkout@v6
-        with:
-          repository: dsh-plugins/dsh-loader
-          ref: 009ab1fef86616a4553eb9f43052082cbf9bf45b
-          path: dsh-loader
       - name: Set up Node.js
         uses: actions/setup-node@v6.4.0
         with:
@@ -48,12 +42,6 @@ jobs:
           cache: npm
           cache-dependency-path: dsh-network-settings/package-lock.json
           registry-url: ${{ env.NPM_REGISTRY }}
-      - name: Install loader dependencies
-        working-directory: dsh-loader
-        run: npm install --no-audit --no-fund
-      - name: Build loader workspace
-        working-directory: dsh-loader
-        run: npm run build
       - name: Install locked dependencies
         run: npm install --no-audit --no-fund
       - name: Type check
@@ -74,24 +62,12 @@ jobs:
         uses: actions/checkout@v6
         with:
           path: dsh-network-settings
-      - name: Checkout loader 2.0 workspace
-        uses: actions/checkout@v6
-        with:
-          repository: dsh-plugins/dsh-loader
-          ref: 009ab1fef86616a4553eb9f43052082cbf9bf45b
-          path: dsh-loader
       - name: Set up Node.js
         uses: actions/setup-node@v6.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: dsh-network-settings/package-lock.json
-      - name: Install loader dependencies
-        working-directory: dsh-loader
-        run: npm install --no-audit --no-fund
-      - name: Build loader workspace
-        working-directory: dsh-loader
-        run: npm run build
       - name: Install locked dependencies
         run: npm install --no-audit --no-fund
       - name: Run tests
@@ -109,10 +85,7 @@ jobs:
     with:
       package-path: "dsh-network-settings"
       checkout-path: "dsh-network-settings"
-      loader-ref: "009ab1fef86616a4553eb9f43052082cbf9bf45b"
       install-command: |
-        npm --prefix ../dsh-loader install --no-audit --no-fund
-        npm --prefix ../dsh-loader run build
         npm install --no-audit --no-fund
       prepare-command: |
         npm run build
