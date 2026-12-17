@@ -1,7 +1,7 @@
 {
   "name": "@dsh-plugin/dsh-network-settings",
   "version": "2.0.0",
-  "description": "Network policies for dsh: User-Agent rewriting, HTTP/CONNECT/SOCKS5 proxy and retries, configured through dsh-loader 2.0 templates.",
+  "description": "Network policies for dsh: User-Agent rewriting, HTTP/CONNECT/SOCKS5 proxy and retries, configured through @dsh-plugin/dsh-config-api templates.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -13,17 +13,16 @@
     "access": "public"
   },
   "exports": {
-    "./loader-check": "./loader-check.mjs",
     ".": {
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./client": "./lib/client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
-    "loader-check.mjs",
     "lib",
     "dsh_pack/",
     "src",
@@ -36,10 +35,11 @@
     "icon.svg"
   ],
   "engines": {
-    "node": ">=24.9.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.3"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && tsdown --config tsdown.client.config.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test test/*.test.ts",
     "prepack": "npm run build",
@@ -49,6 +49,10 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-plugin-manager"]
     }
   },
   "keywords": [
@@ -65,15 +69,16 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "schemastery": "^3.18.0",
+    "@deepseek-ai/schemastery": "^3.20.1",
+    "@dsh-plugin/dsh-config-api": "^0.1.1",
     "undici": "^7.30.2"
   },
-  "peerDependencies": {
-    "@dsh-plugin/dsh-loader": "^2.0.0"
-  },
   "devDependencies": {
-    "@dsh-plugin/dsh-loader": "file:../dsh-loader",
-    "@types/node": "^24.0.0",
-    "typescript": "^5.7.0"
+    "@types/node": "^24.13.3",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tsdown": "^0.22.2",
+    "typescript": "^5.9.3"
   }
 }

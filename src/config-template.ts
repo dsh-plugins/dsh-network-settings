@@ -1,4 +1,4 @@
-import { defineConfig } from '@dsh-plugin/dsh-loader/config';
+import { defineConfig } from '@dsh-plugin/dsh-config-api';
 import type { NetworkPolicyConfig, PluginConfig, ProxyConnectionConfig } from './index.js';
 
 export const POLICY_CONFIG_ID = 'dsh-network-settings-policy';

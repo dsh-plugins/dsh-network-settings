@@ -1,5 +1,10 @@
-import type { CordisContext } from '@dsh-plugin/dsh-loader';
 import { retryDelayMs, sleep } from './retry.js';
+
+export interface StreamRetryContext {
+  on?(event: string, listener: (...args: any[]) => any): (() => void) | undefined;
+  effect(factory: () => void | (() => void), label?: string): unknown;
+  logger?: { info?(message: string): void };
+}
 
 interface RequestError {
   turn: number;
@@ -28,7 +33,7 @@ function isStreamReadError({ code, message }: RequestError['failure']): boolean 
 }
 
 /** 在 DSH 已结算失败的响应流后重试当前模型步骤。 */
-export function installStreamRetry(ctx: CordisContext, getMaxRetries: () => number): void {
+export function installStreamRetry(ctx: StreamRetryContext, getMaxRetries: () => number): void {
   ctx.effect(() => {
     const lifetime = new AbortController();
     const retries = new WeakMap<AbortSignal, { turn: number; step: number; attempt: number }>();

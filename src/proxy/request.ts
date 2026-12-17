@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createPatchAPI } from '@dsh-plugin/dsh-loader/patch';
 import { Agent, Client, ProxyAgent, buildConnector, getGlobalDispatcher, type Dispatcher } from 'undici';
+import { patchMethod } from '../patch.js';
 import { socksConnect, type NetProxy } from './conn.js';
 import { isNoProxy } from './no-proxy.js';
 import type { FetchType } from '../ua.js';
@@ -25,14 +25,14 @@ async function fetchWithRequestDispatcher(original: FetchType, input: Request, i
   if (!patch) {
     // Node 的 Request 可持有调用方指定的 dispatcher。让原生 Fetch 选择它，
     // 仅在本次请求回到宿主默认 dispatcher 时应用插件策略。
-    const handle = createPatchAPI().method(target, 'dispatch', direct =>
+    const handle = patchMethod(target, 'dispatch', direct =>
       function (this: Dispatcher, options, handler) {
         const scope = dispatchScope.getStore();
         if (scope?.target === target) {
           return scope.route(options, handler, direct.bind(this));
         }
         return direct.call(this, options, handler);
-      }, { id: 'dsh-network-settings:request-dispatch' });
+      });
     patch = { active: 0, dispose: handle.dispose };
     defaultPatches.set(target, patch);
   }

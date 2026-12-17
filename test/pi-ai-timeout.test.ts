@@ -32,7 +32,7 @@ test('保存和卸载时等待正在重载的 pi-ai，再应用空闲超时', as
     };
   };
   installPiAiTimeout({
-    dshLoader: { services: { get: (key: string) => key === 'loader' ? { entries: () => [target] } : undefined } },
+    get: (key: string) => key === 'loader' ? { entries: () => [target] } : undefined,
     effect: (start: () => (() => Promise<void>)) => { dispose = start(); },
     on: (_event: string, callback: typeof hook) => {
       hook = callback;

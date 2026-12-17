@@ -1,6 +1,6 @@
-import type { CordisContext, HostAPI } from '@dsh-plugin/dsh-loader';
-import type { ConfigHandle } from '@dsh-plugin/dsh-loader/config';
+import type { ConfigHandle } from '@dsh-plugin/dsh-config-api';
 import type { NetworkPolicyConfig } from './index.js';
+import { patchMethod } from './patch.js';
 
 const PI_AI = '@deepseek-ai/dsh-llm-pi-ai';
 const PI_AI_NAMESPACE = 'llm-pi-ai';
@@ -26,6 +26,14 @@ interface Fiber {
   restart(): Promise<void>;
 }
 
+export interface PiAiTimeoutContext {
+  root?: unknown;
+  get?(name: string): unknown;
+  on?(event: string, listener: (...args: any[]) => any, options?: { global?: boolean }): (() => void) | undefined;
+  effect(factory: () => void | (() => void), label?: string): unknown;
+  logger?: { warn?(message: string, error?: unknown): void };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -44,10 +52,10 @@ function withIdleDefault(raw: unknown, timeout: number): unknown {
 }
 
 export function installPiAiTimeout(
-  ctx: CordisContext & { dshLoader: HostAPI; root?: unknown },
+  ctx: PiAiTimeoutContext,
   config: Pick<ConfigHandle<NetworkPolicyConfig>, 'get' | 'watch'>,
 ): void {
-  const loader = ctx.dshLoader.services.get('loader') as { entries?(): Iterable<Entry> } | undefined;
+  const loader = ctx.get?.('loader') as { entries?(): Iterable<Entry> } | undefined;
   const on = ctx.on?.bind(ctx);
   if (!on || typeof loader?.entries !== 'function') {
     return;
@@ -94,10 +102,10 @@ export function installPiAiTimeout(
     }, { global: true });
 
     // Cordis 为每次服务属性读取生成带作用域的包装方法，补丁必须绑定到方法的声明位置。
-    const settings = ctx.dshLoader.services.get('settings') as { constructor: { prototype: Partial<LegacySettings> } } | undefined;
+    const settings = ctx.get?.('settings') as { constructor: { prototype: Partial<LegacySettings> } } | undefined;
     const settingsPrototype = settings?.constructor.prototype;
     const legacy = typeof settingsPrototype?.installSection === 'function'
-      ? ctx.dshLoader.patch.method(settingsPrototype as LegacySettings, 'installSection', original =>
+      ? patchMethod(settingsPrototype as LegacySettings, 'installSection', original =>
         function (this: LegacySettings, owner, namespace, schema, entry, hooks) {
           const root = (owner as { root?: unknown } | undefined)?.root;
           if (String(namespace) !== PI_AI_NAMESPACE || root !== ctx.root) {
@@ -110,7 +118,7 @@ export function installPiAiTimeout(
             },
           });
           return original.call(this, owner, namespace, wrapped, entry, hooks);
-        }, { owner: ctx })
+        })
       : undefined;
 
     const unwatch = config.watch(({ value }) => {

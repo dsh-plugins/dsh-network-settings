@@ -1,9 +1,21 @@
-/** Network policies use loader 2.0 config handles; form rendering and storage are loader-owned. */
-import type { CordisContext, HostAPI } from '@dsh-plugin/dsh-loader';
-import { createConfigTemplate, createConnectionTemplate, createLegacyConfigTemplate } from './config-template.js';
-type Context = CordisContext & { dshLoader: HostAPI; logger: Required<NonNullable<CordisContext['logger']>> };
+/** Network policies use @dsh-plugin/dsh-config-api handles; HTTP/SSE bridge and React form come from dsh-config-api. */
 import { existsSync } from 'node:fs';
-import z from 'schemastery';
+import z from '@deepseek-ai/schemastery';
+import {
+  ConfigStore,
+  defaultConfigRoutePrefix,
+  detectProfileDir,
+  registerPluginConfigs,
+  type ConfigHandle,
+} from '@dsh-plugin/dsh-config-api/host';
+import {
+  createConfigTemplate,
+  createConnectionTemplate,
+  createLegacyConfigTemplate,
+  POLICY_CONFIG_ID,
+  CONNECTION_CONFIG_ID,
+} from './config-template.js';
+import { patchGlobal } from './patch.js';
 import { createTransport, DEFAULT_PROXY_CONNECT_TIMEOUT_MS, DEFAULT_REQUEST_IDLE_TIMEOUT_MS } from './proxy/request.js';
 import { installPiAiTimeout } from './pi-ai-timeout.js';
 import { probeProxy } from './probe.js';
@@ -11,6 +23,38 @@ import { toProxy, loadConfig, configPath } from './legacy-config.js';
 import { fetchWithRetry } from './retry.js';
 import { installStreamRetry } from './stream-retry.js';
 import { applyUserAgent, shouldRewriteUA, DEFAULT_UA, type FetchType } from './ua.js';
+
+interface BrowserPeerLike {
+  principal?: { kind?: string };
+  signal?: AbortSignal;
+}
+
+interface WebServerService {
+  register(route: {
+    kind: 'exact' | 'prefix';
+    path: string;
+    auth?: 'required' | 'anonymous' | 'deny';
+    handler: (req: unknown, res: unknown, peer?: BrowserPeerLike) => void | Promise<void>;
+  }): () => void;
+}
+
+interface ConnectionService {
+  admit?(req: unknown): { peer: BrowserPeerLike } | { rejection: 401 | 403 };
+  authorizeIndex?(req: unknown, res: unknown): boolean;
+}
+
+type Context = {
+  root?: unknown;
+  get?(name: string): unknown;
+  inject?(names: string[], callback: (ctx: Context) => unknown): unknown;
+  on?(event: string, listener: (...args: any[]) => any, options?: { global?: boolean }): (() => void) | undefined;
+  effect(factory: () => void | (() => void), label?: string): unknown;
+  logger: {
+    info(message: string, ...args: unknown[]): void;
+    warn(message: string, ...args: unknown[]): void;
+    error?(message: string, ...args: unknown[]): void;
+  };
+};
 
 // ── 公共纯函数 re-export（测试 / 复用）──
 export { applyUserAgent, shouldRewriteUA, DEFAULT_UA } from './ua.js';
@@ -28,7 +72,7 @@ export type { NetProxy } from './proxy-fetch.js';
 export { probeProxy, type ProbeResult } from './probe.js';
 export { POLICY_CONFIG_ID, CONNECTION_CONFIG_ID } from './config-template.js';
 
-/** Cordis / npm 插件名（loader 诊断用）。 */
+/** Cordis / npm 插件名（诊断用）。 */
 export const name = '@dsh-plugin/dsh-network-settings';
 
 /** 插件标识，亦用于读取旧版合并配置。 */
@@ -127,33 +171,39 @@ export function legacyProxyMerge(entry: PluginConfig): PluginConfig {
 }
 
 /**
- * cordis 服务依赖：`dshLoader` 由 @dsh-plugin/dsh-loader 提供。
- *
- * 声明它让本插件与 dsh 内部面彻底解耦——settings 服务、webServer 路由形状、
- * 全局 fetch 的补丁协议全部经 loader 的稳定门面访问，dsh 改内部时只升级 loader。
+ * cordis 服务依赖：无硬性启动依赖；HTTP 探测接口在 `webServer` 可用时按需挂载。
  */
-export const inject = ['dshLoader'];
+export const inject = [] as const;
 
 /** 插件入口。 */
 export async function apply(ctx: Context, injected: PluginConfig): Promise<void> {
-  const loader = ctx.dshLoader;
   const base = legacyProxyMerge(Config(injected));
-  const config = await loader.config.register<NetworkPolicyConfig>(ctx, createConfigTemplate(base));
-  const connection = await loader.config.register<ProxyConnectionConfig>(ctx, createConnectionTemplate(base));
+  const handles = await registerPluginConfigs(
+    ctx,
+    [createConfigTemplate(base), createConnectionTemplate(base)],
+    { prefix: defaultConfigRoutePrefix(PLUGIN_ID), moduleUrl: import.meta.url },
+  );
+  const config = handles.get(POLICY_CONFIG_ID) as ConfigHandle<NetworkPolicyConfig>;
+  const connection = handles.get(CONNECTION_CONFIG_ID) as ConfigHandle<ProxyConnectionConfig>;
 
   if (config.get().revision === 0 || connection.get().revision === 0) {
-    const legacy = await loader.config.register<PluginConfig>(ctx, createLegacyConfigTemplate(PLUGIN_ID, base));
-    const previous = legacy.get();
-    legacy.dispose();
+    const legacyStore = new ConfigStore(detectProfileDir(ctx, { moduleUrl: import.meta.url }));
+    try {
+      const legacy = await legacyStore.register<PluginConfig>(ctx, createLegacyConfigTemplate(PLUGIN_ID, base));
+      const previous = legacy.get();
+      legacy.dispose();
 
-    if (previous.revision > 0) {
-      const { proxyEnabled, proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword, ...policy } = previous.value;
-      if (connection.get().revision === 0) {
-        await connection.update({ proxyEnabled, proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword }, 0);
+      if (previous.revision > 0) {
+        const { proxyEnabled, proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword, ...policy } = previous.value;
+        if (connection.get().revision === 0) {
+          await connection.update({ proxyEnabled, proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword }, 0);
+        }
+        if (config.get().revision === 0) {
+          await config.update(policy, 0);
+        }
       }
-      if (config.get().revision === 0) {
-        await config.update(policy, 0);
-      }
+    } finally {
+      legacyStore.dispose();
     }
   }
   const current = (): PluginConfig => ({ ...config.get().value, ...connection.get().value });
@@ -176,7 +226,7 @@ export async function apply(ctx: Context, injected: PluginConfig): Promise<void>
     };
     const unwatchPolicy = config.watch(invalidateTransport);
     const unwatchConnection = connection.watch(invalidateTransport);
-    const handle = loader.patch.global<FetchType>('fetch', original => (input, init) => {
+    const handle = patchGlobal<FetchType>('fetch', original => (input, init) => {
       const snapshot = config.get();
       const proxySnapshot = connection.get();
       const cfg = snapshot.value;
@@ -209,8 +259,6 @@ export async function apply(ctx: Context, injected: PluginConfig): Promise<void>
           ctx.logger.info(`[dsh-network-settings] 自动重试 ${attempt}/${maxRetries}（${reason}），${info.delayMs}ms 后重发`);
         },
       }));
-    }, {
-      id: 'dsh-network-settings:fetch', owner: ctx,
     });
     return () => {
       handle.dispose();
@@ -220,18 +268,46 @@ export async function apply(ctx: Context, injected: PluginConfig): Promise<void>
     };
   }, 'dsh-network-settings: fetch network stack');
 
-  // Diagnostics use the saved configuration; config writes belong to loader.
-  if (loader.services.get('webServer') || loader.services.get('httpServer')) {
-    ctx.effect(() => loader.web.exact('/_dsh/dsh-network-settings/probe', (req: any, res: any) => {
-      const connection = loader.services.get('connection') as { authorizeIndex?(req: unknown, res: unknown): boolean } | undefined;
-      if (!connection?.authorizeIndex) { res.writeHead(503); res.end(); return; }
-      if (!connection.authorizeIndex(req, res)) return;
-      const origin = req.headers?.origin;
-      if (req.headers?.['sec-fetch-site'] === 'cross-site' || (origin && new URL(origin).host !== req.headers.host)) {
-        res.writeHead(403); res.end(); return;
-      }
-      probeRoute(req, res, current);
-    }), 'dsh-network-settings: probe route');
+  // Diagnostics use the saved configuration; config writes belong to @dsh-plugin/dsh-config-api.
+  const mountProbe = (scope: Context) => {
+    const webServer = scope.get?.('webServer') as WebServerService | undefined;
+    if (typeof webServer?.register !== 'function') return;
+    const off = webServer.register({
+      kind: 'exact',
+      path: '/_dsh/dsh-network-settings/probe',
+      auth: 'required',
+      handler: (req: any, res: any, peer?: BrowserPeerLike) => {
+        let resolvedPeer = peer;
+        if (resolvedPeer === undefined) {
+          const conn = scope.get?.('connection') as ConnectionService | undefined;
+          if (typeof conn?.admit === 'function') {
+            const admission = conn.admit(req);
+            if ('rejection' in admission) { res.writeHead(admission.rejection); res.end(); return; }
+            resolvedPeer = admission.peer;
+          } else if (typeof conn?.authorizeIndex === 'function') {
+            if (!conn.authorizeIndex(req, res)) return;
+            resolvedPeer = { principal: { kind: 'owner' } };
+          } else {
+            res.writeHead(503); res.end(); return;
+          }
+        }
+        if (resolvedPeer?.signal?.aborted) { res.writeHead(401); res.end(); return; }
+        if (resolvedPeer?.principal?.kind !== undefined && resolvedPeer.principal.kind !== 'owner') {
+          res.writeHead(403); res.end(); return;
+        }
+        const origin = req.headers?.origin;
+        if (req.headers?.['sec-fetch-site'] === 'cross-site' || (origin && new URL(origin).host !== req.headers.host)) {
+          res.writeHead(403); res.end(); return;
+        }
+        probeRoute(req, res, current);
+      },
+    });
+    scope.effect(() => off, 'dsh-network-settings: probe route');
+  };
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], mountProbe);
+  } else {
+    mountProbe(ctx);
   }
 
   const cfg = current();

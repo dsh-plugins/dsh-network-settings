@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { createSecureServer, type Http2SecureServer } from 'node:http2';
 import { createServer as createTcpServer, connect, type Socket } from 'node:net';
@@ -9,10 +9,116 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { pathToFileURL } from 'node:url';
 import { MockAgent } from 'undici';
-import { createPatchAPI } from '@dsh-plugin/dsh-loader/patch';
-import { validateValues, type ConfigSnapshot, type ConfigTemplate } from '@dsh-plugin/dsh-loader/config';
-import { apply, Config, proxiedFetch, type PluginConfig } from '../lib/index.js';
+import { apply, Config, CONNECTION_CONFIG_ID, POLICY_CONFIG_ID, proxiedFetch, type PluginConfig } from '../lib/index.js';
+
+const BRIDGE_PREFIX = '/api/dsh-config/dsh-network-settings';
+const CONNECTION_KEYS = new Set(['proxyEnabled', 'proxyProtocol', 'proxyHost', 'proxyPort', 'proxyUsername', 'proxyPassword']);
+
+async function callConfigBridge(
+  handler: (req: any, res: any, peer?: any) => Promise<void> | void,
+  method: string,
+  url: string,
+  body?: unknown,
+): Promise<any> {
+  const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+  const headers: Record<string, string> = { host: 'localhost:1' };
+  if (payload !== undefined) headers['content-type'] = 'application/json';
+  const req = {
+    method,
+    url,
+    headers,
+    async *[Symbol.asyncIterator]() {
+      if (payload !== undefined) yield payload;
+    },
+  };
+  let status = 200;
+  let raw = '';
+  const listeners = new Map<string, Array<() => void>>();
+  const res: any = {
+    destroyed: false,
+    writableEnded: false,
+    set statusCode(code: number) { status = code; },
+    get statusCode() { return status; },
+    setHeader() {},
+    writeHead(code: number) { status = code; return res; },
+    on(event: string, cb: () => void) {
+      const list = listeners.get(event) ?? [];
+      list.push(cb);
+      listeners.set(event, list);
+      return res;
+    },
+    removeListener() { return res; },
+    end(chunk?: string) {
+      if (chunk !== undefined) raw += chunk;
+      res.writableEnded = true;
+      for (const cb of listeners.get('close') ?? []) cb();
+    },
+  };
+  await handler(req, res, { principal: { kind: 'owner' } });
+  const parsed = JSON.parse(raw);
+  if (status >= 400 || !parsed.ok) {
+    throw new Error(`config bridge failed (${status}): ${raw}`);
+  }
+  return parsed.value;
+}
+
+async function mountPlugin(t: TestContext, initial: PluginConfig) {
+  const original = globalThis.fetch;
+  const previousHome = process.env.DSH_HOME;
+  const dir = await mkdtemp(join(tmpdir(), 'network-policy-'));
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ dsh: { profile: {} } }));
+  process.env.DSH_HOME = dir;
+  const cleanups: (() => void)[] = [];
+  let bridgeHandler: any;
+  const webServer = {
+    register(route: { path: string; handler: any }) {
+      if (route.path === BRIDGE_PREFIX) bridgeHandler = route.handler;
+      return () => { if (bridgeHandler === route.handler) bridgeHandler = undefined; };
+    },
+  };
+  t.after(async () => {
+    for (const off of cleanups.reverse()) off();
+    globalThis.fetch = original;
+    if (previousHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = previousHome;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const ctx: any = {
+    baseUrl: pathToFileURL(join(dir, 'package.json')).href,
+    effect(fn: () => (() => void) | void) {
+      const off = fn();
+      if (typeof off === 'function') cleanups.push(off);
+    },
+    get: (name: string) => name === 'webServer' ? webServer : undefined,
+    inject: (_names: string[], cb: (scope: any) => void) => cb(ctx),
+    logger: { info() {}, warn() {}, error() {} },
+  };
+  await apply(ctx, initial);
+  return async (patch: Partial<PluginConfig>) => {
+    const connPatch: Record<string, unknown> = {};
+    const policyPatch: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(patch)) {
+      if (CONNECTION_KEYS.has(key)) connPatch[key] = val;
+      else policyPatch[key] = val;
+    }
+    const views = (await callConfigBridge(bridgeHandler, 'GET', BRIDGE_PREFIX)) as any[];
+    if (Object.keys(policyPatch).length > 0) {
+      const view = views.find(v => v.template.id === POLICY_CONFIG_ID);
+      await callConfigBridge(bridgeHandler, 'POST', `${BRIDGE_PREFIX}/${POLICY_CONFIG_ID}`, {
+        value: { ...view.value, ...policyPatch },
+        expectedRevision: view.revision,
+      });
+    }
+    if (Object.keys(connPatch).length > 0) {
+      const view = views.find(v => v.template.id === CONNECTION_CONFIG_ID);
+      await callConfigBridge(bridgeHandler, 'POST', `${BRIDGE_PREFIX}/${CONNECTION_CONFIG_ID}`, {
+        value: { ...view.value, ...connPatch },
+        expectedRevision: view.revision,
+      });
+    }
+  };
+}
 
 async function listen(t: TestContext, server: Server | ReturnType<typeof createTcpServer> | Http2SecureServer): Promise<number> {
   const sockets = new Set<Socket>();
@@ -32,52 +138,7 @@ async function listen(t: TestContext, server: Server | ReturnType<typeof createT
 }
 
 test('全局 fetch 保留 Request 鉴权，代理重定向重新匹配直连规则', { timeout: 10000 }, async t => {
-  const original = globalThis.fetch;
-  const cleanups: (() => void)[] = [];
-  let state = { value: Config({ userAgent: 'network-test', retryEnabled: false }), revision: 0 };
-  const listeners = new Set<() => void>();
-  const configure = (patch: Partial<PluginConfig>) => {
-    state = { value: { ...state.value, ...patch }, revision: state.revision + 1 };
-    for (const listener of listeners) {
-      listener();
-    }
-  };
-  await apply({
-    effect(fn) {
-      const off = fn();
-      if (typeof off === 'function') {
-        cleanups.push(off);
-      }
-    },
-    logger: { info() {}, warn() {}, error() {} },
-    dshLoader: {
-      patch: createPatchAPI(),
-      services: { get: () => undefined },
-      config: {
-        async register(_owner: unknown, template: ConfigTemplate) {
-          const get = () => ({
-            value: validateValues(template.fields, state.value),
-            revision: template.id === 'dsh-network-settings' ? 0 : state.revision,
-          });
-          return {
-            get,
-            watch: (listener: (snapshot: ConfigSnapshot) => void) => {
-              const notify = () => listener(get());
-              listeners.add(notify);
-              return () => listeners.delete(notify);
-            },
-            dispose() {},
-          };
-        },
-      },
-    },
-  } as Parameters<typeof apply>[0], state.value);
-  t.after(() => {
-    for (const off of cleanups.reverse()) {
-      off();
-    }
-    globalThis.fetch = original;
-  });
+  const configure = await mountPlugin(t, Config({ userAgent: 'network-test', retryEnabled: false }));
 
   let redirectedAuth: string | undefined;
   const targetPort = await listen(t, createServer(async (req, res) => {
@@ -120,14 +181,14 @@ test('全局 fetch 保留 Request 鉴权，代理重定向重新匹配直连规�
     res.statusCode = req.headers.authorization === 'Bearer example' ? 200 : 401;
     res.end(JSON.stringify({ method: req.method, body, ua: req.headers['user-agent'] }));
   }));
-  configure({ proxyEnabled: true, proxyHost: '127.0.0.1', proxyPort, proxyNoProxy: [] });
+  await configure({ proxyEnabled: true, proxyHost: '127.0.0.1', proxyPort, proxyNoProxy: [] });
   const proxied = await fetch(request());
   assert.equal(proxied.status, 200);
   assert.deepEqual(await proxied.json(), { method: 'POST', body: 'payload', ua: 'network-test' });
   assert.deepEqual(proxyPaths, [target + '/']);
 
   const remote = 'http://example.invalid/redirect';
-  configure({ proxyNoProxy: [`127.0.0.1:${targetPort}`] });
+  await configure({ proxyNoProxy: [`127.0.0.1:${targetPort}`] });
   const redirected = await fetch(remote, { headers: { authorization: 'Bearer example' } });
   assert.equal(await redirected.text(), 'direct');
   assert.equal(redirectedAuth, undefined);
@@ -177,47 +238,14 @@ test('代理和直连分别限制首包和流式空闲时间，持续输出不�
     res.on('close', () => clearInterval(interval));
   }));
 
-  const original = globalThis.fetch;
-  const cleanups: (() => void)[] = [];
-  let proxyEnabled = false;
-  const config = () => Config({
-    retryEnabled: true, maxRetries: 1, requestIdleTimeoutMs: 240, proxyEnabled,
+  const configure = await mountPlugin(t, Config({
+    retryEnabled: true, maxRetries: 1, requestIdleTimeoutMs: 240, proxyEnabled: false,
     proxyPort: port, proxyNoProxy: [],
-  });
-  await apply({
-    effect(fn) {
-      const off = fn();
-      if (typeof off === 'function') {
-        cleanups.push(off);
-      }
-    },
-    logger: { info() {}, warn() {}, error() {} },
-    dshLoader: {
-      patch: createPatchAPI(),
-      services: { get: () => undefined },
-      config: {
-        async register(_owner: unknown, template: ConfigTemplate) {
-          return {
-            get: () => ({
-              value: validateValues(template.fields, config()),
-              revision: template.id === 'dsh-network-settings' ? 0 : Number(proxyEnabled),
-            }),
-            watch: () => () => {},
-            dispose() {},
-          };
-        },
-      },
-    },
-  } as Parameters<typeof apply>[0], config());
-  t.after(() => {
-    for (const off of cleanups.reverse()) {
-      off();
-    }
-    globalThis.fetch = original;
-  });
+  }));
 
   for (const mode of ['direct', 'proxy']) {
-    proxyEnabled = mode === 'proxy';
+    const proxyEnabled = mode === 'proxy';
+    if (proxyEnabled) await configure({ proxyEnabled: true });
     const base = proxyEnabled ? 'http://example.invalid' : `http://127.0.0.1:${port}`;
     assert.equal(await (await fetch(base + '/first-' + mode)).text(), 'retried');
     assert.equal(firstAttempts.get('/first-' + mode), 2);
