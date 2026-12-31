@@ -4,12 +4,13 @@ import { spawn } from 'node:child_process';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const specs = JSON.parse(await readFile(new URL('../../dsh-loader/tests/fixtures/upstream/package.json', import.meta.url), 'utf8')).dependencies;
+const selected = process.argv.filter(value => value.startsWith('--version=')).map(value => value.slice(10));
+const envVersions = (process.env.DSH_VERSIONS ?? '').split(',').map(value => value.trim()).filter(Boolean);
+const queue = selected.length ? selected : (envVersions.length ? envVersions : ['0.4.1-alpha.1']);
+const specs = Object.fromEntries(queue.map(version => [`dsh-${version.replaceAll('.', '-')}`, `npm:@deepseek-ai/dsh@${version}`]));
 const runtime = join(root, '.cache/runtime'); await mkdir(runtime, { recursive: true });
 await writeFile(join(runtime, 'package.json'), JSON.stringify({ private: true, dependencies: specs }, null, 2));
 const pnpm = process.env.PNPM_CLI ?? join(process.env.APPDATA ?? '', 'npm/node_modules/pnpm/bin/pnpm.cjs');
-const selected = process.argv.filter(value => value.startsWith('--version=')).map(value => value.slice(10));
-const queue = Object.values(specs).map(spec => spec.split('@').at(-1)).filter(version => !selected.length || selected.includes(version));
 const alpha1Pin = process.argv.includes('--alpha1-app-boot-pin');
 async function worker() {
   while (queue.length) {

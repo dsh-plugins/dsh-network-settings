@@ -1,6 +1,6 @@
 # dsh-network-settings 2.0.0
 
-User-Agent rewriting, HTTP / CONNECT / SOCKS5 proxying, response idle timeouts, and request retries for DSH. Requires **dsh-loader ^2.0.0** and **Node.js >=24.9.0**.
+User-Agent rewriting, HTTP / CONNECT / SOCKS5 proxying, response idle timeouts, and request retries for DSH. Configured through **@dsh-plugin/dsh-config-api** on **DSH ^0.4.1-alpha.1** and **Node.js >=24.22.3**.
 
 The loader exposes separate Network Policy and Local Proxy Connection cards.
 
@@ -16,7 +16,7 @@ The old custom UI and settings write route have been removed. On startup, saved 
 
 The authenticated `/_dsh/dsh-network-settings/probe` endpoint remains available (GET health check, POST connectivity probe). Declarative templates have no custom action button, so this version does not include the old custom Test Connection button.
 
-The local development dependency points at the adjacent `../dsh-loader` 2.0 workspace. Build it first, then run `npm install --legacy-peer-deps`, `npm run typecheck`, `npm test`, and `npm pack --dry-run` here.
+Run `npm ci`, `npm run typecheck`, `npm test`, and `npm pack --dry-run` here.
 
 See [中文说明](README.zh_CN.md) and the [real launch verification record](docs/testing-2.0.md). The latter documents the upstream dependency pin required by `0.1.6-alpha.1`.
 

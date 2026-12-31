@@ -1,6 +1,6 @@
 # dsh-network-settings 2.0.0
 
-为 DSH 提供 User-Agent 改写、HTTP / CONNECT / SOCKS5 代理、响应空闲超时和请求自动重试。依赖 **dsh-loader ^2.0.0** 与 **Node.js >=24.9.0**。
+为 DSH 提供 User-Agent 改写、HTTP / CONNECT / SOCKS5 代理、响应空闲超时和请求自动重试。通过 **@dsh-plugin/dsh-config-api** 提供配置界面，要求 **DSH ^0.4.1-alpha.1** 与 **Node.js >=24.22.3**。
 
 配置由 loader 生成，可在「网络策略」和「本机代理连接」卡片中分别保存。
 
@@ -27,7 +27,7 @@
 
 ## 本地开发
 
-本次开发依赖指向相邻的 `../dsh-loader` 2.0 工作区。先在那里构建，再在本仓库执行：
+在本仓库执行：
 
 ```sh
 npm install --legacy-peer-deps

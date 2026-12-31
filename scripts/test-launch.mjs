@@ -51,26 +51,29 @@ const echoURL = `http://127.0.0.1:${echo.address().port}`;
 const fixture = join(root, `.cache/launch-fixture-${process.pid}`); await mkdir(fixture, { recursive: true });
 await writeFile(join(fixture, 'package.json'), JSON.stringify({ name: 'network-launch-fixture', type: 'module', main: 'index.mjs', dsh: { bundle: { patch: './cordis.patch.yml' } } }));
 await writeFile(join(fixture, 'cordis.patch.yml'), '- insert:\n    - id: network-launch-fixture\n      name: network-launch-fixture\n');
-await writeFile(join(fixture, 'index.mjs'), `export const inject=['dshLoader', 'llm']; export function apply(ctx) {
-const loader = ctx.dshLoader.services.get('loader');
-const find = name => [...loader.entries()].find(entry => entry.options.name === name);
+await writeFile(join(fixture, 'index.mjs'), `export const inject=['llm']; export function apply(ctx) {
+const loader = ctx.get('loader');
+const web = ctx.get('webServer');
+const registerGet = (path, handler) => web?.register ? web.register({ kind: 'exact', path, auth: 'required', handler: (req, res) => { if (req.method === 'GET') return handler(req, res); res.writeHead(405).end(); } }) : () => {};
+const registerPost = (path, handler) => web?.register ? web.register({ kind: 'exact', path, auth: 'required', handler: (req, res) => { if (req.method === 'POST') return handler(req, res); res.writeHead(405).end(); } }) : () => {};
+const find = name => loader ? [...loader.entries()].find(entry => entry.options.name === name) : undefined;
 const reply = (res, body) => { res.writeHead(200, {'content-type': 'application/json'}); res.end(JSON.stringify(body)); };
-ctx.effect(()=>ctx.dshLoader.web.get('/__network-test', async(_req,res)=>{
+ctx.effect(()=>registerGet('/__network-test', async(_req,res)=>{
   try {
     const response = await fetch(${JSON.stringify(echoURL)});
     reply(res, await response.json());
   } catch (error) { reply(res, { error: String(error) }); }
 }));
-ctx.effect(() => ctx.dshLoader.web.get('/__pi-ai-config', (_req, res) => {
+ctx.effect(() => registerGet('/__pi-ai-config', (_req, res) => {
   const fiber = find('@deepseek-ai/dsh-llm-pi-ai')?.fiber;
-  const settings = ctx.dshLoader.services.get('settings');
+  const settings = ctx.get('settings');
   const fromSettings = typeof settings?.installSection === 'function' && settings.get('llm-pi-ai');
   const ref = (fiber?.effectiveConfig ?? fiber?.config)?.providers;
   const providers = fromSettings?.providers ?? (typeof ref?.get === 'function' ? ref.get() : ref) ?? {};
   reply(res, Object.fromEntries(Object.entries(providers).map(([id, profile]) => [id, profile.streamIdleTimeoutMs])));
 }));
 for (const provider of ['fixture-http', 'openai-codex', 'fixture-override']) {
-  ctx.effect(() => ctx.dshLoader.web.get('/__pi-ai-' + provider, async (_req, res) => {
+  ctx.effect(() => registerGet('/__pi-ai-' + provider, async (_req, res) => {
     try {
       for await (const chunk of ctx.llm.stream({
         provider, model: provider === 'openai-codex' ? 'gpt-5.2-codex' : 'example-model',
@@ -85,8 +88,8 @@ for (const provider of ['fixture-http', 'openai-codex', 'fixture-override']) {
     } catch (error) { reply(res, { code: error.code ?? error.failure?.code, message: error.message }); }
   }));
 }
-ctx.effect(() => ctx.dshLoader.web.post('/__pi-ai-unload', async (req, res) => {
-  const connection = ctx.dshLoader.services.get('connection');
+ctx.effect(() => registerPost('/__pi-ai-unload', async (req, res) => {
+  const connection = ctx.get('connection');
   if (!connection?.authorizeIndex(req, res)) return;
   if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) {
     res.writeHead(403).end();
@@ -111,7 +114,7 @@ async function start(version, bin, home, logFile) {
   env.NETWORK_TEST_API_KEY = 'sk-network-fixture';
   const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'example' } })).toString('base64url');
   env.NETWORK_TEST_CODEX_KEY = `e30.${claims}.example`;
-  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'DSHLOADER_DSH_VERSION']) delete env[key];
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) delete env[key];
   const child = spawn(process.execPath, [bin, '--profile', 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'], { env, cwd: root, windowsHide: true });
   let output = '', url;
   child.stdout.on('data', chunk => { output += chunk; url ??= /dsh web: (http:\/\/[^\s]+)/.exec(output)?.[1]; });
@@ -135,7 +138,7 @@ try {
     const home = join(root, keep ? '.cache/browser-launch' : '.cache/launch', verifyPiAi ? `${version}-pi-ai-${process.pid}` : version);
     const profile = join(home, 'profiles/web');
     await mkdir(profile, { recursive: true });
-    const pkg = { name: 'network-test-web', private: true, dependencies: { '@dsh-plugin/dsh-loader': `file:${resolve(root, '../dsh-loader')}`, '@dsh-plugin/dsh-network-settings': `file:${root}` }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@dsh-plugin/dsh-loader', '@dsh-plugin/dsh-network-settings', 'network-launch-fixture'], patchReload: 'startup' } } };
+    const pkg = { name: 'network-test-web', private: true, dependencies: { '@dsh-plugin/dsh-network-settings': `file:${root}` }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@dsh-plugin/dsh-network-settings', 'network-launch-fixture'], patchReload: 'startup' } } };
     await writeFile(join(profile, 'package.json'), JSON.stringify(pkg, null, 2));
     const patchPath = join(profile, 'cordis.patch.yml');
     const legacy = version === '0.1.5-rc.3';
@@ -156,7 +159,6 @@ try {
     const separate = join(root, '.cache/versions', version, 'node_modules/@deepseek-ai/dsh');
     const installation = await realpath(existsSync(separate) ? separate : join(runtime, 'node_modules', alias));
     await link(installation, join(profile, 'node_modules/@deepseek-ai/dsh'));
-    await link(resolve(root, '../dsh-loader'), join(profile, 'node_modules/@dsh-plugin/dsh-loader'));
     await link(root, join(profile, 'node_modules/@dsh-plugin/dsh-network-settings'));
     await link(fixture, join(profile, 'node_modules/network-launch-fixture'));
     let server;
@@ -174,10 +176,11 @@ try {
       };
       const policyId = 'dsh-network-settings-policy';
       const connectionId = 'dsh-network-settings-connection';
+      const configBase = '/api/dsh-config/dsh-network-settings';
       let list;
       for (let i = 0; i < 150; i++) {
         try {
-          list = await request('/api/dshloader/config');
+          list = await request(configBase);
           if (list.status === 200 && [policyId, connectionId].every(id => list.body.value.some(view => view.template.id === id))) {
             break;
           }
@@ -208,24 +211,22 @@ try {
       if (verifyPiAi) {
         policyValue.requestIdleTimeoutMs = testIdleTimeout;
       }
-      const savedPolicy = await request('/api/dshloader/config/' + policyId, { expectedRevision: policy.revision, value: policyValue });
+      const savedPolicy = await request(`${configBase}/${policyId}`, { expectedRevision: policy.revision, value: policyValue });
       assert.equal(savedPolicy.status, 200, JSON.stringify(savedPolicy.body));
-      const savedConnection = await request('/api/dshloader/config/' + connectionId, {
+      const savedConnection = await request(`${configBase}/${connectionId}`, {
         expectedRevision: connection.revision,
         value: { proxyEnabled: false, proxyPassword: 'matrix-secret' },
       });
       assert.equal(savedConnection.status, 200, JSON.stringify(savedConnection.body));
       assert(!JSON.stringify(savedConnection.body).includes('matrix-secret'));
       const echo = await request('/__network-test'); assert.equal(echo.body.ua, `network-matrix/${version}`);
-      const conflict = await request('/api/dshloader/config/' + policyId, { expectedRevision: policy.revision, value: { userAgent: 'stale' } });
+      const conflict = await request(`${configBase}/${policyId}`, { expectedRevision: policy.revision, value: { userAgent: 'stale' } });
       assert.equal(conflict.status, 409);
       const disk = JSON.parse(await readFile(join(profile, 'config', policyId, 'config.json'), 'utf8'));
       assert.equal(disk.value.userAgent, `network-matrix/${version}`);
       assert(!Object.hasOwn(disk.value, 'proxyPassword'));
       const connectionDisk = JSON.parse(await readFile(join(profile, 'config', connectionId, 'config.json'), 'utf8'));
       assert.equal(connectionDisk.value.proxyPassword, 'matrix-secret');
-      const html = await (await fetch(origin, { headers: { cookie } })).text();
-      assert(html.includes('__DSHLOADER_BOOT__') && html.includes(version), 'Host must inject versioned browser boot');
       assert.equal((await request('/_dsh/dsh-network-settings/probe')).status, 200);
       if (verifyPiAi) {
         await expectIdle(testIdleTimeout);

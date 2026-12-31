@@ -1,6 +1,6 @@
 # 2.0.0 真实启动验收
 
-2026-10-30，Windows / Node 24.18.0 / pnpm 11.10.0。插件与本地 dsh-loader 均为 2.0.0。
+2026-10-30，Windows / Node 24.18.0 / pnpm 11.10.0（历史 2.0.0 验收记录）。
 
 24 个发布版分别安装、逐一启动真实 CLI 及完整 web profile；每版使用独立 DSH_HOME，测试配置存储在仓库 `.cache` 中。没有使用用户实际 profile。依赖解析锁保存在各隔离安装目录，SHA-256 随 [JSON 结果](launch-results-2.0.json) 保存。
 
@@ -56,7 +56,7 @@ overrides:
 
 ## 复测
 
-先构建相邻的 `../dsh-loader`，安装本插件开发依赖并执行 `npm test`，再运行：
+安装本插件开发依赖并执行 `npm test`，再运行：
 
 ```sh
 node scripts/prepare-launch.mjs --alpha1-app-boot-pin
